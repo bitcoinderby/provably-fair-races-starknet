@@ -1,0 +1,16 @@
+[world]
+name = "Provably-Fair Races (example)"
+description = "Example: provably-fair horse races on Starknet Sepolia testnet."
+seed = "provably_fair_races"
+
+[namespace]
+default = "derby"
+
+[env]
+rpc_url = "https://api.cartridge.gg/x/starknet/sepolia"
+# Set your deployer account below, and pass the private key at deploy time as an
+# environment variable (DOJO_PRIVATE_KEY) — NEVER commit a private key to the repo.
+account_address = "0xYOUR_DEPLOYER_ACCOUNT_ADDRESS"
+
+[writers]
+"derby" = ["derby-race"]

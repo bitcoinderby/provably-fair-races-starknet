@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Provably-Fair Races — in-browser verifier</title>
+<style>
+  :root { --bg:#0b0e14; --fg:#e8eaed; --muted:#9aa4b2; --line:#1f2630; --ok:#36d399; --bad:#f87272; --card:#111724; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.5 -apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif; }
+  .wrap { max-width:900px; margin:0 auto; padding:28px 18px 80px; }
+  h1 { font-size:22px; margin:0 0 4px; }
+  h3 { margin:0; font-size:17px; }
+  .muted { color:var(--muted); }
+  .mono { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; word-break:break-all; }
+  code { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; background:#0f1521; padding:1px 5px; border-radius:4px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px 18px; margin:16px 0; }
+  .racehead { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin-bottom:10px; }
+  .chip { font-size:12px; color:var(--muted); border:1px solid var(--line); border-radius:999px; padding:2px 9px; }
+  .verdict { margin-left:auto; font-weight:600; font-size:13px; padding:3px 10px; border-radius:999px; }
+  .verdict.ok { color:var(--ok); border:1px solid var(--ok); }
+  .verdict.bad { color:var(--bad); border:1px solid var(--bad); }
+  .verdict.wait { color:var(--muted); border:1px solid var(--line); }
+  table { width:100%; border-collapse:collapse; margin:6px 0; }
+  th,td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); font-size:13px; }
+  th { color:var(--muted); font-weight:500; }
+  td.t { font-variant-numeric:tabular-nums; }
+  .tick { color:var(--ok); } .cross { color:var(--bad); }
+  .checks { font-size:13px; display:grid; gap:4px; margin:10px 0; }
+  details { margin-top:8px; } summary { cursor:pointer; color:var(--muted); font-size:13px; }
+  a { color:#7aa2ff; }
+  .cfg { font-size:12px; color:var(--muted); margin-top:18px; border-top:1px solid var(--line); padding-top:12px; }
+  input { background:#0f1521; color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:5px 8px; font:12px ui-monospace,monospace; width:100%; }
+  .field { margin:6px 0; } label { display:block; font-size:12px; color:var(--muted); margin-bottom:2px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Provably-fair races — verify in your browser</h1>
+  <p class="muted">This page reads the race events straight from a Starknet node and <b>recomputes every result locally</b>
+  from the revealed seed. Nothing here trusts a server: the maths below is the same as the on-chain
+  <code>sim.cairo</code>, and you can read it with View Source.</p>
+
+  <div id="status" class="muted">Loading…</div>
+  <div id="races"></div>
+
+  <div class="cfg">
+    <p>Point this at any deployment (override via <code>?world=…&amp;from=…&amp;rpc=…</code> in the URL, or edit below):</p>
+    <div class="field"><label>Starknet RPC</label><input id="in_rpc"></div>
+    <div class="field"><label>World contract</label><input id="in_world"></div>
+    <div class="field"><label>From block</label><input id="in_from"></div>
+    <p id="cfgLine"></p>
+  </div>
+</div>
+
+<script>
+// starknet.js is fetched and captured in an ISOLATED scope (boot(), at the bottom) so a browser
+// wallet extension that injects its own window.starknet cannot clobber the library. hash/shortString
+// are assigned once it has loaded.
+let starknet, hash, shortString;
+
+// ---- deployment config (edit these, or override with ?world=&from=&rpc=&explorer=) ----
+const DEPLOY = {
+  rpc:      'https://api.cartridge.gg/x/starknet/sepolia',
+  world:    '0xYOUR_WORLD_CONTRACT',   // the Dojo world address from `sozo migrate`
+  fromBlock: 0,                         // block the world was deployed in (speeds up the scan)
+  explorer: 'https://sepolia.voyager.online',
+  label:    'Starknet Sepolia testnet',
+};
+const q = new URLSearchParams(location.search);
+const CFG = {
+  rpc:       q.get('rpc')   || DEPLOY.rpc,
+  world:     q.get('world') || DEPLOY.world,
+  fromBlock: +(q.get('from') || DEPLOY.fromBlock),
+  explorer:  q.get('explorer') ?? DEPLOY.explorer,
+  label:     q.get('label') || DEPLOY.label,
+};
+in_rpc.value = CFG.rpc; in_world.value = CFG.world; in_from.value = CFG.fromBlock;
+for (const el of [in_rpc, in_world, in_from]) el.addEventListener('change', () => {
+  const u = new URL(location); u.searchParams.set('rpc', in_rpc.value); u.searchParams.set('world', in_world.value); u.searchParams.set('from', in_from.value); location = u;
+});
+
+// ---- Dojo event/model selectors (deterministic from namespace "derby" + the struct names) ----
+// If you change the namespace or model names, recompute these with starknet.hash + dojo's naming.
+const SEL = {
+  StoreSetRecord: '0x1a2f334228cee715f1f0f54053bb6b5eac54fa336e0bc1aacf7516decb0471d',
+  EventEmitted:   '0x1c93f6e4703ae90f75338f29bffbe9c1662200cee981f49afeec26e892debcd',
+  Horse:          '0x46b4d528361e9e46b12bc43e78862f92577947dcdf3edf05372ce43754b5ffb',
+  Race:           '0x50023420a838882b3c18e898bf996fee862fa56f0e3fef85712552934aa86d1',
+  Entry:          '0x12ff26cf44e6155756d16ccddc6568216b59cfb0df4ed00300650d52968a1',
+  Placing:        '0x58f9146052880aff1e9226cd0d9149da9d39972b8659066fa69072df44935f9',
+  RaceSettled:    '0x7eb7de855b7aa0e8bfd8111fd9d6c106c2fb7a222263a9588bcf1ce49027fa4',
+};
+const CONDITIONS = ['Fast', 'Good', 'Soft', 'Heavy', 'Muddy'];
+const WEIGHTS    = [[70, 30], [60, 40], [50, 50], [40, 60], [30, 70]];
+const B = x => BigInt(x);
+const same = (a, b) => B(a) === B(b);
+
+async function rpc(method, params) {
+  const r = await fetch(CFG.rpc, { method:'POST', headers:{'content-type':'application/json'},
+    body: JSON.stringify({ jsonrpc:'2.0', id:1, method, params }) });
+  const j = await r.json(); if (j.error) throw new Error(j.error.message || JSON.stringify(j.error)); return j.result;
+}
+async function allEvents() {
+  const out = []; let token;
+  do {
+    const filter = { address: CFG.world, from_block:{ block_number: CFG.fromBlock }, to_block:'latest', chunk_size:1000 };
+    if (token) filter.continuation_token = token;
+    const res = await rpc('starknet_getEvents', { filter });
+    out.push(...res.events); token = res.continuation_token;
+  } while (token);
+  return out;
+}
+// Dojo StoreSetRecord / EventEmitted data = [keys_len, ...keys, values_len, ...values]
+function kv(data) { const nk = Number(B(data[0])); const keys = data.slice(1, 1+nk); const nv = Number(B(data[1+nk])); return { keys, values: data.slice(2+nk, 2+nk+nv) }; }
+
+// ================= THE VERIFIER — identical maths to contracts/src/sim.cairo =================
+const P = arr => B(hash.computePoseidonHashOnElements(arr.map(B)));
+function recompute(seed, raceId, runners) {
+  const rand    = salt => P([seed, raceId, salt]);
+  const cond    = Number(rand(shortString.encodeShortString('condition')) % 5n);
+  const hurdles = Number(rand(shortString.encodeShortString('hurdles')) % 4n) + 1;
+  const [ws, wt] = WEIGHTS[cond];
+  const times = runners.map(r => {
+    const ability = Math.floor((r.speed * ws + r.stamina * wt) / 100);      // 0..1000
+    const cost    = hurdles * (400 - Math.floor(r.agility * 400 / 1000));   // hurdle penalty, agility refunds it
+    const luck    = Number(rand(B(r.lane)) % 2000n);                        // 0..1999 ms
+    return { lane: r.lane, horse_id: r.horse_id, ms: 60000 - ability * 10 + cost + luck };
+  });
+  const order = [...times].sort((a, b) => a.ms - b.ms || a.lane - b.lane);
+  return { cond, hurdles, times, order };
+}
+// =============================================================================================
+
+const fmt   = ms => (ms / 1000).toFixed(3) + ' s';
+const short = h  => h.slice(0, 10) + '…' + h.slice(-6);
+const link  = (kind, h) => CFG.explorer ? `<a href="${CFG.explorer}/${kind}/${h}" target="_blank" rel="noopener">${short(h)}</a>` : `<span class="mono">${short(h)}</span>`;
+
+async function main() {
+  const status = document.getElementById('status');
+  cfgLine.innerHTML = `World: <span class="mono">${CFG.world}</span> · RPC: <span class="mono">${CFG.rpc}</span>`;
+  if (CFG.world.startsWith('0xYOUR')) { status.textContent = 'Set the world contract address (config below) or pass ?world=…'; return; }
+
+  let events;
+  try { events = await allEvents(); } catch (e) { status.textContent = 'Could not reach Starknet: ' + e.message; return; }
+
+  const horses = {}, races = {}, entries = {}, placings = {}, settled = {};
+  for (const e of events) {
+    const k = e.keys;
+    if (same(k[0], SEL.StoreSetRecord)) {
+      const { keys, values } = kv(e.data); const m = k[1];
+      if (same(m, SEL.Horse))        horses[Number(B(keys[0]))] = { owner: values[0], speed: Number(B(values[1])), stamina: Number(B(values[2])), agility: Number(B(values[3])) };
+      else if (same(m, SEL.Race))    races[B(keys[0]).toString()]   = { status: Number(B(values[0])), commit: values[1], entries: Number(B(values[3])), condition: Number(B(values[4])), hurdles: Number(B(values[5])), winner: Number(B(values[6])) };
+      else if (same(m, SEL.Entry))   { const id = B(keys[0]).toString(); (entries[id]  ||= {})[Number(B(keys[1]))] = Number(B(values[0])); }
+      else if (same(m, SEL.Placing)) { const id = B(keys[0]).toString(); (placings[id] ||= {})[Number(B(keys[1]))] = { lane: Number(B(values[0])), horse_id: Number(B(values[1])), ms: Number(B(values[2])) }; }
+    } else if (same(k[0], SEL.EventEmitted) && same(k[1], SEL.RaceSettled)) {
+      const { keys, values } = kv(e.data);
+      settled[B(keys[0]).toString()] = { seed: values[0], tx: e.transaction_hash, block: e.block_number };
+    }
+  }
+
+  const ids = Object.keys(races).sort((a, b) => (B(b) > B(a) ? 1 : -1));
+  if (!ids.length) { status.textContent = 'No races found on this world yet.'; return; }
+  status.remove();
+  const box = document.getElementById('races');
+
+  for (const id of ids) {
+    const r = races[id], s = settled[id], pl = placings[id] || {}, en = entries[id] || {};
+    const runners = Object.entries(en).map(([lane, hid]) => ({ lane:+lane, horse_id:hid, ...(horses[hid] || { speed:0, stamina:0, agility:0 }) }));
+    let verdict = '<span class="verdict wait">Open: entries in progress</span>', checks = '', rows = '';
+
+    if (r.status === 2 && s) {
+      const commitOk = same(P([s.seed]), r.commit);           // revealed seed hashes back to the sealed commit
+      const v = recompute(s.seed, B(id), runners);
+      const condOk = v.cond === r.condition, hurdOk = v.hurdles === r.hurdles;
+      let allOk = commitOk && condOk && hurdOk;
+      rows = Object.keys(pl).sort((a, b) => a - b).map(place => {
+        const p = pl[place], mine = v.order[place - 1];
+        const ok = mine && mine.horse_id === p.horse_id && mine.ms === p.ms; allOk = allOk && ok;
+        const h = horses[p.horse_id] || {};
+        return `<tr><td>${place}</td><td>Horse ${p.horse_id}</td><td>${h.speed}/${h.stamina}/${h.agility}</td>
+          <td>${p.lane}</td><td class="t">${fmt(p.ms)}</td>
+          <td class="t">${mine ? fmt(mine.ms) : '-'} <span class="${ok?'tick':'cross'}">${ok?'✓':'✗'}</span></td></tr>`;
+      }).join('');
+      verdict = allOk ? '<span class="verdict ok">✓ Verified in your browser</span>' : '<span class="verdict bad">✗ Does not match</span>';
+      const seedText = (() => { try { return shortString.decodeShortString(s.seed); } catch { return ''; } })();
+      checks = `<div class="checks">
+        <div><span class="${commitOk?'tick':'cross'}">${commitOk?'✓':'✗'}</span> Revealed seed matches the sealed fingerprint</div>
+        <div><span class="${condOk?'tick':'cross'}">${condOk?'✓':'✗'}</span> Track condition: ${CONDITIONS[r.condition]}</div>
+        <div><span class="${hurdOk?'tick':'cross'}">${hurdOk?'✓':'✗'}</span> Hurdles per lane: ${r.hurdles}</div>
+        <div><span class="${allOk?'tick':'cross'}">${allOk?'✓':'✗'}</span> Every finish time recomputed</div></div>
+        <details><summary>Show the raw proof</summary>
+          <p class="mono">fingerprint (published before entries): ${r.commit}<br>revealed seed: ${s.seed}${seedText?` ("${seedText}")`:''}<br>poseidon(seed) computed here: 0x${P([s.seed]).toString(16)}</p>
+          <p class="muted">condition = poseidon(seed, race, 'condition') mod 5 · hurdles = poseidon(seed, race, 'hurdles') mod 4 + 1 · luck per lane = poseidon(seed, race, lane) mod 2000 ms · settlement tx: ${link('tx', s.tx)}</p>
+        </details>`;
+    }
+
+    const card = document.createElement('div'); card.className = 'card';
+    card.innerHTML = `<div class="racehead"><h3>Race ${id}</h3><span class="chip">${r.entries} runners</span>
+      ${r.status === 2 ? `<span class="chip">${CONDITIONS[r.condition]}</span><span class="chip">${r.hurdles} hurdles</span>` : ''}${verdict}</div>
+      ${rows ? `<table><thead><tr><th>#</th><th>Horse</th><th>Spd/Sta/Agi</th><th>Lane</th><th>Chain time</th><th>Your check</th></tr></thead><tbody>${rows}</tbody></table>` : ''}
+      ${checks}`;
+    box.appendChild(card);
+  }
+}
+
+// Load starknet.js in an isolated scope (wallet-proof), then run.
+async function boot() {
+  const status = document.getElementById('status');
+  try {
+    const src = await (await fetch('https://cdn.jsdelivr.net/npm/starknet@6.11.0/dist/index.global.js')).text();
+    starknet = new Function(src + '\n;return starknet;')();
+    ({ hash, shortString } = starknet);
+  } catch (e) {
+    status.textContent = 'Could not load the verifier library: ' + (e && e.message ? e.message : e); return;
+  }
+  main();
+}
+boot();
+</script>
+</body>
+</html>

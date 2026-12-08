@@ -1,0 +1,11 @@
+# Cairo / Scarb / Dojo build output
+contracts/target/
+contracts/.snfoundry_cache/
+manifest_dev.json
+manifest_*.json
+# never commit keys or local overrides
+*.key
+.env
+.env.*
+dojo_*.local.toml
+.DS_Store
