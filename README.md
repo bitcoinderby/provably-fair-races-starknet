@@ -8,7 +8,7 @@ It is the race engine extracted from [Bitcoin Derby](https://bitcoinderby.world)
 that matters for other builders: a commit–reveal seed, a deterministic simulation written once in Cairo,
 and a ~250-line static HTML page that reads the events back and recomputes the whole race.
 
-**▶ Live verifier (real races on Sepolia): https://evade7.github.io/provably-fair-races-starknet/verifier/**
+**▶ Live verifier (real races on Sepolia): https://bitcoinderby.github.io/provably-fair-races-starknet/verifier/**
 — reads the on-chain events in your browser and re-runs the simulation; every finish time shows a ✓.
 
 ```
