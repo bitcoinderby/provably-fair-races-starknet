@@ -60,10 +60,12 @@
 let starknet, hash, shortString;
 
 // ---- deployment config (edit these, or override with ?world=&from=&rpc=&explorer=) ----
+// Defaults point at the live Bitcoin Derby Sepolia world so this page is a working demo out of
+// the box. For your own deployment, replace them (or pass ?world=…&from=…&rpc=… in the URL).
 const DEPLOY = {
-  rpc:      'https://api.cartridge.gg/x/starknet/sepolia',
-  world:    '0xYOUR_WORLD_CONTRACT',   // the Dojo world address from `sozo migrate`
-  fromBlock: 0,                         // block the world was deployed in (speeds up the scan)
+  rpc:      'https://starknet-sepolia-rpc.publicnode.com',
+  world:    '0x005f6d3dc98c0709fec0a50c38ba0367f0ced7dd256555b992a8734c1a1e8116',  // Dojo world from `sozo migrate`
+  fromBlock: 19310437,                   // block the world was deployed in (speeds up the scan)
   explorer: 'https://sepolia.voyager.online',
   label:    'Starknet Sepolia testnet',
 };
